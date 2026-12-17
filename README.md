@@ -38,7 +38,9 @@ If you want to extract from another HTML export, pass the path explicitly:
 python3 web_extract.py "problems src/simulated self-test 1.html" -o practice_questions.json
 ```
 
-The same command works with other exports, such as `problems src/practice.html`.
+The same command works with other exports, such as `problems src/another practice.html`.
+Those HTML files are exported from the "作业" section on `chaoxing.com` and contain all the questions and answers in a single page.
+To get those HTML files, login and open developer tools in your browser, switch to the "Network" tab, and refresh the page, and look for the HTML file for this page (typically the topest request in the network tab).
 
 ## Extract `test.html`
 
@@ -61,6 +63,11 @@ You can also point it at another exported HTML file explicitly:
 ```bash
 python3 extract_test_questions.py --html "problems src/test.html" --cookie "SESSION=..." -o all_questions_raw.json
 ```
+
+Those HTML files are exported from the "自测" section on `chaoxing.com` and contain all the questions, but only one question per page. To retrieve the answer, it's necessary to click the "查看答案" button on each page.
+However, the extractor can request the questions and answers automatically if you provide a valid cookie header. To get the cookie header, login and open developer tools in your browser, switch to the "Network" tab, and refresh the page, and look for the HTML file for this page (typically the topest request in the network tab), then copy the `cookie` header from that request.
+One of the question page HTML is required for the extractor to parse the question structure, but the extractor will request all other pages automatically, and if the scrapping is failed by some reason and doesn't fetch all the answer, you can run the extractor again and it will continue to fetch the missing answers.
+Also, the extractor can check for each question to see if the answer is already stored in `practice_questions.json`, otherwise, it will fetch the answer from the web page automatically.
 
 ## Practice Manager
 
