@@ -25,6 +25,7 @@ OPENC_RE = re.compile(r'id="openc"[^>]*value="(?P<value>[^"]+)"')
 TEST_PAPER_ID_RE = re.compile(r'id="testPaperId"[^>]*value="(?P<value>\d+)"')
 TEST_USER_RELATION_ID_RE = re.compile(r'id="testUserRelationId"[^>]*value="(?P<value>\d+)"')
 ENC_RE = re.compile(r'id="enc"[^>]*value="(?P<value>[^"]+)"')
+ENC_REMAIN_TIME_RE = re.compile(r'id="encRemainTime"[^>]*value="(?P<value>[^"]+)"')
 REMAIN_TIME_RE = re.compile(r'id="remainTime"[^>]*value="(?P<value>[^"]+)"')
 ENC_LAST_UPDATE_TIME_RE = re.compile(r'id="encLastUpdateTime"[^>]*value="(?P<value>[^"]+)"')
 CURRENT_TIME_RE = re.compile(r'window\["currentTime"\]\s*=\s*["\'](?P<value>\d+)["\']')
@@ -107,7 +108,8 @@ def parse_page_metadata(html: str) -> dict[str, str]:
         'test_paper_id': _required_match(TEST_PAPER_ID_RE, html, 'testPaperId'),
         'test_user_relation_id': _required_match(TEST_USER_RELATION_ID_RE, html, 'testUserRelationId'),
         'enc': _required_match(ENC_RE, html, 'enc'),
-        'remain_time': _required_match(REMAIN_TIME_RE, html, 'remainTime'),
+        'remain_time': _optional_match(ENC_REMAIN_TIME_RE, html)
+        or _required_match(REMAIN_TIME_RE, html, 'remainTime'),
         'relation_answer_last_update_time': _optional_match(ENC_LAST_UPDATE_TIME_RE, html)
         or _optional_match(CURRENT_TIME_RE, html),
     }
@@ -195,6 +197,15 @@ def fetch_html(
 
 
 def parse_question_page(html: str) -> dict[str, Any]:
+    if '9010' in html or 'processVerify' in html or '请输入图片中的验证码' in html:
+        raise RuntimeError(
+            '触发超星验证码拦截（【9010】操作异常）。请在浏览器中刷新考试页面并完成验证码，然后重新运行相同命令即可自动从断点继续提取。'
+        )
+    if '无权限访问' in html:
+        raise RuntimeError(
+            '超星返回“无权限访问”（HTML 中的 enc/encRemainTime 参数已过期或 Cookie 已失效）。请重新保存当前考试页面源码并更新 Cookie 后重试。'
+        )
+
     block_match = QUESTION_BLOCK_RE.search(html)
     if not block_match:
         raise ValueError('无法在题目页中定位题目块')
@@ -239,12 +250,29 @@ def parse_question_page(html: str) -> dict[str, Any]:
     return question
 
 
+def _save_questions(output_path: Path | None, questions: list[dict[str, Any]]) -> None:
+    if output_path is not None:
+        output_path.write_text(json.dumps(questions, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _load_existing_questions(output_path: Path | None) -> list[dict[str, Any]]:
+    if output_path is None or not output_path.exists():
+        return []
+    try:
+        data = json.loads(output_path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
 def extract_all_questions(
     index_html_path: Path,
     cookie: str | None = None,
     timeout: int = 30,
     debug: bool = False,
-    delay: float = 0.1,
+    delay: float = 0.6,
+    output_path: Path | None = None,
+    resume: bool = True,
 ) -> list[dict[str, Any]]:
     seed_html = index_html_path.read_text(encoding='utf-8')
     metadata = parse_page_metadata(seed_html)
@@ -254,12 +282,19 @@ def extract_all_questions(
     debug_print(debug, f'total questions: {total_questions}')
     debug_print(debug, f'course/class/tId: {metadata["course_id"]}/{metadata["class_id"]}/{metadata["test_paper_id"]}')
 
-    questions: list[dict[str, Any]] = []
-    for start_index in range(total_questions):
+    questions: list[dict[str, Any]] = _load_existing_questions(output_path) if resume else []
+    if len(questions) > total_questions:
+        questions = []
+    start_from = len(questions)
+    if start_from > 0:
+        print(f'Resuming from existing {output_path}: {start_from}/{total_questions} already extracted')
+
+    for start_index in range(start_from, total_questions):
         url = build_question_url(metadata, start_index)
         page_html = fetch_html(url, cookie=cookie, timeout=timeout, debug=debug)
         question = parse_question_page(page_html)
         questions.append(question)
+        _save_questions(output_path, questions)
         debug_print(
             debug,
             f'parsed question {len(questions)}/{total_questions}: #{question.get("number", "?")} '
@@ -311,8 +346,13 @@ def main() -> None:
     parser.add_argument(
         '--delay',
         type=float,
-        default=0.1,
-        help='Delay in seconds between requests.',
+        default=0.6,
+        help='Delay in seconds between requests (default: 0.6s to avoid rate-limit CAPTCHA).',
+    )
+    parser.add_argument(
+        '--fresh',
+        action='store_true',
+        help='Ignore existing output file and re-extract from question 1.',
     )
     args = parser.parse_args()
 
@@ -324,8 +364,10 @@ def main() -> None:
         timeout=args.timeout,
         debug=args.debug,
         delay=args.delay,
+        output_path=output_path,
+        resume=not args.fresh,
     )
-    output_path.write_text(json.dumps(questions, ensure_ascii=False, indent=2), encoding='utf-8')
+    _save_questions(output_path, questions)
     print(f'Extracted {len(questions)} questions to {output_path}')
 
 
