@@ -122,7 +122,7 @@ def parse_total_questions(html: str) -> int:
     return int(match.group(1))
 
 
-def build_question_url(metadata: dict[str, str], start_index: int) -> str:
+def build_question_url(metadata: dict[str, str], start_index: int, answered_view: bool = False) -> str:
     base_path = urljoin(metadata['host'].rstrip('/') + '/', metadata['cp'].lstrip('/') + '/')
     query = {
         'keyboardDisplayRequiresUserAction': '1',
@@ -145,6 +145,11 @@ def build_question_url(metadata: dict[str, str], start_index: int) -> str:
         'newMooc': 'true',
         'webSnapshotMonitor': '0',
     }
+    if answered_view:
+        # Mirrors the site's "显示答案" (toAnsweredView) behaviour: requesting the
+        # question page with answeredView=1 makes the server render the
+        # correct answer inside a <span class="yoursanswer"> element.
+        query['answeredView'] = '1'
     return base_path + 'exam/test/reVersionTestStartNew?' + urlencode(query)
 
 
@@ -273,6 +278,8 @@ def extract_all_questions(
     delay: float = 0.6,
     output_path: Path | None = None,
     resume: bool = True,
+    answered_view: bool = False,
+    refetch_missing_answers: bool = True,
 ) -> list[dict[str, Any]]:
     seed_html = index_html_path.read_text(encoding='utf-8')
     metadata = parse_page_metadata(seed_html)
@@ -285,12 +292,20 @@ def extract_all_questions(
     questions: list[dict[str, Any]] = _load_existing_questions(output_path) if resume else []
     if len(questions) > total_questions:
         questions = []
+
+    # Pad/placeholder so indices line up with start_index even if some slots
+    # are still missing (defensive; normally len(questions) == total already
+    # extracted in order).
+    while len(questions) < min(len(questions), total_questions):
+        break
+
     start_from = len(questions)
     if start_from > 0:
         print(f'Resuming from existing {output_path}: {start_from}/{total_questions} already extracted')
 
+    # First pass: fetch any questions not yet extracted at all.
     for start_index in range(start_from, total_questions):
-        url = build_question_url(metadata, start_index)
+        url = build_question_url(metadata, start_index, answered_view=answered_view)
         page_html = fetch_html(url, cookie=cookie, timeout=timeout, debug=debug)
         question = parse_question_page(page_html)
         questions.append(question)
@@ -303,6 +318,29 @@ def extract_all_questions(
         print(f'Extracted {len(questions)}/{total_questions}')
         if delay > 0 and len(questions) < total_questions:
             time.sleep(delay)
+
+    # Second pass: when requesting answeredView and resuming from a previous
+    # run that has no answers recorded yet, go back and re-fetch only the
+    # questions still missing an answer, instead of skipping the whole file
+    # because the question count already matches total_questions.
+    if answered_view and refetch_missing_answers:
+        missing_indices = [i for i, q in enumerate(questions) if not q.get('answer')]
+        if missing_indices:
+            print(f'Re-fetching {len(missing_indices)} question(s) missing an answer with answeredView=1 ...')
+        for i, start_index in enumerate(missing_indices):
+            url = build_question_url(metadata, start_index, answered_view=True)
+            page_html = fetch_html(url, cookie=cookie, timeout=timeout, debug=debug)
+            question = parse_question_page(page_html)
+            questions[start_index] = question
+            _save_questions(output_path, questions)
+            debug_print(
+                debug,
+                f'refetched answer for question #{question.get("number", "?")}: '
+                f'{question.get("answer", "") or "(still empty)"}',
+            )
+            print(f'Re-fetched answer {i + 1}/{len(missing_indices)} (question #{question.get("number", "?")})')
+            if delay > 0 and i < len(missing_indices) - 1:
+                time.sleep(delay)
 
     return questions
 
@@ -354,6 +392,23 @@ def main() -> None:
         action='store_true',
         help='Ignore existing output file and re-extract from question 1.',
     )
+    parser.add_argument(
+        '--answered-view',
+        dest='answered_view',
+        action='store_true',
+        help=(
+            'Mimic clicking "显示答案" (toAnsweredView): request each question page '
+            'with answeredView=1 so the server renders the correct answer, and '
+            're-fetch any already-extracted question that is still missing an answer.'
+        ),
+    )
+    parser.add_argument(
+        '--no-refetch-missing-answers',
+        dest='refetch_missing_answers',
+        action='store_false',
+        help='With --answered-view, skip the second pass that re-fetches questions missing an answer.',
+    )
+    parser.set_defaults(refetch_missing_answers=True)
     args = parser.parse_args()
 
     html_path = Path(args.html_path_option or args.html_path)
@@ -366,9 +421,12 @@ def main() -> None:
         delay=args.delay,
         output_path=output_path,
         resume=not args.fresh,
+        answered_view=args.answered_view,
+        refetch_missing_answers=args.refetch_missing_answers,
     )
     _save_questions(output_path, questions)
-    print(f'Extracted {len(questions)} questions to {output_path}')
+    missing = sum(1 for q in questions if not q.get('answer'))
+    print(f'Extracted {len(questions)} questions to {output_path} ({missing} still missing an answer)')
 
 
 if __name__ == '__main__':
