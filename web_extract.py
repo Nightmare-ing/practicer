@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 
-QUESTION_BLOCK_CLASS = re.compile(r'\bmarBom60\b.*\bquestionLi\b.*\bscroll_\d+\b')
+QUESTION_BLOCK_CLASS = re.compile(r'\bmarBom60\b.*\bquestionLi\b.*\b(?:scroll_\d+|singleQuesId)\b')
 QUESTION_NUMBER_RE = re.compile(r'^(\d+)\.\s*')
 QUESTION_TYPE_RE = re.compile(r'^[（(]([^）)]+)[）)]')
 OPTION_RE = re.compile(r'^([ABCD])[\.．、:]?\s*(.*)$')
